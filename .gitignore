@@ -9,6 +9,7 @@ Hopper-STATUS.md
 supabase/freelance/04_social_seed.sql
 # Real client data: TRU Studio's notebook ideas.
 supabase/freelance/08_tru_seed.sql
+freelance-client-share-spec.md
 
 # Full-resolution image originals (kept locally, not deployed or committed)
 _originals/
