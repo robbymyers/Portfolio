@@ -200,7 +200,11 @@ reuse it**.
 
 ## 5. Out of scope (v1)
 
-- Client logins, approvals, uploads, or any client-facing page
+- Client logins, approvals, uploads, or any client-facing page.
+  **Update 2026-12:** client access to calendars now exists through private
+  share links (no login; one calendar per link), at `/plan/`. Clients still
+  never see the admin app. See `freelance-client-share-spec.md` and
+  `freelance-client-STATUS.md` section 6.
 - Emailing from the tool, payment processing, automatic recurring invoices
 - Writing into Sentry automatically (possible later, since they share a Supabase
   project, but the intent is a link between the apps, not a merge)

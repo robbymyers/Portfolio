@@ -437,6 +437,40 @@ textarea { resize: vertical; min-height: 72px; }
 .pt-card .pt-label { font-weight: 700; }
 .pt-card .pt-desc { font-size: 13px; color: var(--fc-ink-70); }
 
+/* ---------- Shared calendars: clickable days, focus, ideas, attribution ---------- */
+.cal-grid td.cal-day { cursor: pointer; }
+.cal-grid td.cal-day:hover, .cal-grid td.cal-day:focus-visible { background: var(--hover); outline: none; }
+.cal-grid td.cal-day:focus-visible { box-shadow: inset 0 0 0 2px var(--ring); }
+.cal-focus-edit { cursor: pointer; }
+.cal-focus-edit:hover, .cal-focus-edit:focus-visible { border-color: color-mix(in srgb, var(--ink) 32%, transparent); outline: none; }
+/* who made the change (updated_by): the small-caption style used in the grid */
+.cal-by { display: block; font-size: 10px; font-weight: 500; font-style: normal; opacity: 0.7; margin-top: 2px; }
+.cal-entry .cal-by, .cal-idea .cal-by { display: inline; margin: 0 0 0 5px; }
+.cal-entry .cal-by::before, .cal-idea .cal-by::before { content: "· "; }
+.cal-day-item .cal-by { font-size: 11px; margin-top: 4px; }
+/* ideas reuse the Hopper checklist rows + hover icons */
+.cal-ideas .hop-checklist { gap: 2px; }
+.cal-idea { align-items: flex-start; cursor: default; }
+.cal-idea input { margin-top: 3px; }
+.cal-idea > span { flex: 1; min-width: 0; }
+.cal-idea-actions { display: flex; gap: 2px; flex: none; }
+.cal-idea:hover .hop-ico, .cal-idea:focus-within .hop-ico { opacity: 0.55; }
+@media (hover: none) { .cal-idea .hop-ico { opacity: 0.55; } }
+.cal-idea-add { margin-top: 6px; }
+.cal-later .cal-focus-bar { margin-top: 14px; }
+/* day dialog: that day's entries */
+.cal-day-item { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--fc-line-2); }
+.cal-day-item > div:first-child { flex: 1; min-width: 0; }
+.cal-day-item-actions { display: flex; gap: 6px; flex: none; }
+
+/* ---------- Client share page (/plan/) ---------- */
+.plan-head { flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; }
+.plan-head h1 { margin: 0; }
+.plan-sub { margin: 6px 0 0; font-size: 14px; line-height: 1.45; }
+.plan-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.plan-theme { width: auto; padding: 5px 10px; font-size: 12.5px; }
+.plan-help { margin: 0 0 22px; font-size: 14px; }
+
 @media print {
   .cal-month-page { page-break-before: always; }
   .cal-month-page:first-child { page-break-before: avoid; }

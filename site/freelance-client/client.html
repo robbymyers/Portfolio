@@ -38,6 +38,13 @@
       ]);
       const esByEng = {};
       (engSvcs || []).forEach((r) => { (esByEng[r.engagement_id] ||= []).push(r.service_key); });
+      // Calendars with an active client share link get a "Shared" label.
+      const shared = new Set();
+      const calIds = (calendars || []).map((c) => c.id);
+      if (calIds.length) {
+        const { data: shares } = await table('calendar_shares').select('calendar_id').in('calendar_id', calIds).is('revoked_at', null);
+        (shares || []).forEach((s) => shared.add(s.calendar_id));
+      }
 
       main.innerHTML = `
         <div class="fc-page-head">
@@ -83,7 +90,7 @@
           <div class="fc-list-head"><h2>Calendars</h2><div class="fc-spacer"></div><a class="fc-btn fc-btn--sm" href="calendar.html?client=${id}">+ Calendar</a></div>
           ${listTable(calendars, (c) => `
             <tr class="fc-rowlink" onclick="location.href='calendar.html?id=${c.id}'">
-              <td><b>${esc(c.title) || 'Untitled'}</b></td><td>${esc(c.platform) || ''}</td>
+              <td><b>${esc(c.title) || 'Untitled'}</b>${shared.has(c.id) ? ' <span class="fc-status fc-status--info">Shared</span>' : ''}</td><td>${esc(c.platform) || ''}</td>
               <td class="fc-muted">${c.month_count} mo</td></tr>`, 'No calendars.')}
         </div>
 

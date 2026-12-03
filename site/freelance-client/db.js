@@ -3,8 +3,7 @@
 // Auth + RLS (owner allowlist). Logged out, every query returns nothing.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.47.10/+esm';
 
-const SUPABASE_URL = 'https://gtgzvwfhugtondybmfut.supabase.co';
-const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_SOo9Cc8WG36sSk7TDy1hhQ_5eNhgpgu';
+import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   db: { schema: 'freelance' },

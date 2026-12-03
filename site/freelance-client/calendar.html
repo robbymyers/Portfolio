@@ -14,141 +14,65 @@
   <div id="app"></div>
   <script type="module">
     import { mountApp, table, toast, esc, qs, fmtMonth, parseDate, toISO } from './app.js';
+    import { WD, monthsOf, totalPosts, focusFor, boardHTML, listHTML, printHTML, attachBoard } from './calendar-render.js';
 
-    const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    const ptClass = (i) => `fc-pt-${i % 5}`;
+    const ROB = 'Rob';   // attribution for Rob's writes (updated_by)
 
     mountApp({ active: 'clients', render: async (main) => {
       const cid = qs('id');
       const presetClient = qs('client');
       const { data: clients } = await table('clients').select('id,name,business_name').order('name');
 
-      let cal, postTypes = [], entries = [], monthFocus = [], notes = [];
-      if (cid) {
-        cal = (await table('calendars').select('*').eq('id', cid).maybeSingle()).data;
-        postTypes = (await table('calendar_post_types').select('*').eq('calendar_id', cid).order('sort_order')).data || [];
-        entries = (await table('calendar_entries').select('*').eq('calendar_id', cid).order('date')).data || [];
-        monthFocus = (await table('calendar_month_focus').select('*').eq('calendar_id', cid)).data || [];
-        notes = (await table('calendar_notes').select('*').eq('calendar_id', cid).order('sort_order')).data || [];
-      } else {
-        const now = new Date();
-        cal = { client_id: presetClient || (clients[0] && clients[0].id), title: '', platform: '', subtitle: '',
-          start_month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`, month_count: 3, footer_note: '' };
+      // One model object, shared with calendar-render.js.
+      const M = {
+        cal: null, postTypes: [], entries: [], monthFocus: [], notes: [], ideas: [],
+        get clientName() { const c = clients.find((x) => x.id === M.cal.client_id) || {}; return c.business_name || c.name || ''; },
+      };
+
+      // ---- change tracking: only write what Rob changed (clients may edit too) ----
+      let dirty = false;                 // unsaved edits in this session
+      let removedEntryIds = new Set();
+      let origE = new Map(), origF = new Map();
+      const sigE = (e) => [e.date || '', e.kind, e.title || '', e.detail || ''].join('\u0001');
+      const sigF = (f) => (f.bullets || []).join('\u0001');
+      function snapshot() {
+        origE = new Map(M.entries.filter((e) => e.id).map((e) => [e.id, sigE(e)]));
+        origF = new Map(M.monthFocus.filter((f) => f.id).map((f) => [f.id, sigF(f)]));
+        removedEntryIds = new Set();
+        dirty = false;
       }
 
-      const months = () => {
-        const d = parseDate(cal.start_month) || new Date();
-        return Array.from({ length: cal.month_count || 1 }, (_, i) => new Date(d.getFullYear(), d.getMonth() + i, 1));
-      };
-      const postWeekdays = () => [...new Set(postTypes.map((p) => Number(p.weekday)))];
-      function countMonth(m) {
-        const wds = postWeekdays(); if (!wds.length) return 0;
-        const days = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate(); let n = 0;
-        for (let d = 1; d <= days; d++) if (wds.includes(new Date(m.getFullYear(), m.getMonth(), d).getDay())) n++;
-        return n;
+      // The tables a client can also edit through a share link.
+      async function loadLive() {
+        const [e, f, i] = await Promise.all([
+          table('calendar_entries').select('*').eq('calendar_id', cid).order('date'),
+          table('calendar_month_focus').select('*').eq('calendar_id', cid),
+          table('calendar_ideas').select('*').eq('calendar_id', cid).order('month').order('sort_order'),
+        ]);
+        const err = e.error || f.error || i.error; if (err) throw err;
+        M.entries = e.data || []; M.monthFocus = f.data || []; M.ideas = i.data || [];
+        snapshot();
       }
-      const totalPosts = () => months().reduce((s, m) => s + countMonth(m), 0);
-      const clientName = () => { const c = clients.find((x) => x.id === cal.client_id) || {}; return c.business_name || c.name || ''; };
-      const rangeLabel = () => { const ms = months(); return ms.length ? `${fmtMonth(ms[0])} – ${fmtMonth(ms[ms.length - 1])}` : ''; };
+
+      if (cid) {
+        M.cal = (await table('calendars').select('*').eq('id', cid).maybeSingle()).data;
+        if (!M.cal) { main.innerHTML = '<div class="fc-empty">Calendar not found.</div>'; return; }
+        M.postTypes = (await table('calendar_post_types').select('*').eq('calendar_id', cid).order('sort_order')).data || [];
+        M.notes = (await table('calendar_notes').select('*').eq('calendar_id', cid).order('sort_order')).data || [];
+        await loadLive();
+      } else {
+        const now = new Date();
+        M.cal = { client_id: presetClient || (clients[0] && clients[0].id), title: '', platform: '', subtitle: '',
+          start_month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`, month_count: 3, footer_note: '' };
+        snapshot();
+      }
 
       // default view: list on mobile, calendar on desktop
       let view = cid ? (matchMedia('(max-width: 760px)').matches ? 'list' : 'calendar') : 'edit';
 
-      // ---- shared per-day resolution ----
-      function dayContent(y, mo, d, ptByWd, entriesByDate) {
-        const iso = `${y}-${String(mo + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        const wd = new Date(y, mo, d).getDay();
-        const es = entriesByDate[iso] || [];
-        const highlight = es.find((e) => e.kind === 'highlight');
-        const override = es.find((e) => e.kind === 'override');
-        const tasks = es.filter((e) => e.kind === 'task');
-        const defaults = ptByWd[wd] || [];
-        return { wd, highlight, override, tasks, defaults };
-      }
-      function indexMaps() {
-        const ptByWd = {}; postTypes.forEach((p, i) => { (ptByWd[Number(p.weekday)] ||= []).push({ ...p, idx: i }); });
-        const entriesByDate = {}; entries.forEach((e) => { (entriesByDate[e.date] ||= []).push(e); });
-        return { ptByWd, entriesByDate };
-      }
-
-      // ---- month grid (used on-screen AND in print) ----
-      function monthGrid(m, idx) {
-        const y = m.getFullYear(), mo = m.getMonth();
-        const first = new Date(y, mo, 1).getDay();
-        const days = new Date(y, mo + 1, 0).getDate();
-        const { ptByWd, entriesByDate } = indexMaps();
-        let cells = '';
-        for (let i = 0; i < first; i++) cells += '<td class="out"></td>';
-        for (let d = 1; d <= days; d++) {
-          const { highlight, override, tasks, defaults } = dayContent(y, mo, d, ptByWd, entriesByDate);
-          let inner = `<div class="daynum">${d}</div>`;
-          if (highlight) {
-            inner += `<span class="cal-post fc-pt-key"><b>${esc(highlight.title)}</b>${highlight.detail ? `<span class="sub">${esc(highlight.detail)}</span>` : ''}</span>`;
-          } else if (override) {
-            const wdPt = defaults[0];
-            inner += `<span class="cal-post ${wdPt ? ptClass(wdPt.idx) : 'fc-pt-key'}"><b>${esc(override.title)}</b>${override.detail ? `<span class="sub">${esc(override.detail)}</span>` : ''}</span>`;
-          } else {
-            defaults.forEach((p) => { inner += `<span class="cal-post ${ptClass(p.idx)}">${esc(p.label)}</span>`; });
-          }
-          tasks.forEach((t) => { inner += `<span class="cal-entry">• ${esc(t.title)}${t.detail ? ' — ' + esc(t.detail) : ''}</span>`; });
-          cells += `<td>${inner}</td>`;
-          if ((first + d) % 7 === 0) cells += '</tr><tr>';
-        }
-        const focus = monthFocus.find((f) => (f.month || '').slice(0, 7) === toISO(m).slice(0, 7));
-        const legend = postTypes.map((p, i) => `<span class="lg"><span class="sw ${ptClass(i)}"></span>${WD[p.weekday]} · ${esc(p.label)}</span>`).join('')
-          + (entries.some((e) => e.kind === 'highlight') ? `<span class="lg"><span class="sw fc-pt-key"></span>Key Moment</span>` : '');
-        return `<div class="cal-month-page">
-          <div class="cal-month-head">
-            <div><h2>${fmtMonth(m)}</h2><div class="cal-sub">Month ${idx}</div></div>
-            <div class="cal-month-meta">${esc(clientName())} · ${esc(cal.title) || 'Posting Plan'}<br>${rangeLabel()}</div>
-          </div>
-          <div class="cal-legend">${legend}</div>
-          <div class="cal-wrap"><table class="cal-grid"><thead><tr>${WD.map((w) => `<th>${w}</th>`).join('')}</tr></thead><tbody><tr>${cells}</tr></tbody></table></div>
-          ${focus && focus.bullets.length ? `<div class="cal-focus-bar"><b>This month's focus</b><div class="cal-focus-cols">${focus.bullets.map((b) => `<div>${esc(b)}</div>`).join('')}</div></div>` : ''}
-        </div>`;
-      }
-
-      // ---- list view ----
-      function renderList() {
-        const { ptByWd, entriesByDate } = indexMaps();
-        return months().map((m) => {
-          const y = m.getFullYear(), mo = m.getMonth(), days = new Date(y, mo + 1, 0).getDate();
-          let rows = '';
-          for (let d = 1; d <= days; d++) {
-            const { wd, highlight, override, tasks, defaults } = dayContent(y, mo, d, ptByWd, entriesByDate);
-            if (!highlight && !override && !defaults.length && !tasks.length) continue;
-            let body = '';
-            if (highlight) body += `<span class="chip fc-pt-key"><b>${esc(highlight.title)}</b>${highlight.detail ? ` <span class="sub">${esc(highlight.detail)}</span>` : ''}</span>`;
-            else if (override) { const wdPt = defaults[0]; body += `<span class="chip ${wdPt ? ptClass(wdPt.idx) : 'fc-pt-key'}"><b>${esc(override.title)}</b></span>`; }
-            else defaults.forEach((p) => { body += `<span class="chip ${ptClass(p.idx)}">${esc(p.label)}</span>`; });
-            tasks.forEach((t) => { body += `<div class="task">• ${esc(t.title)}${t.detail ? ' — ' + esc(t.detail) : ''}</div>`; });
-            const dateLabel = new Date(y, mo, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-            rows += `<div class="cal-list-row"><div class="cal-list-date">${dateLabel}</div><div class="cal-list-body">${body}</div></div>`;
-          }
-          return `<div class="cal-list-month"><h3>${fmtMonth(m)}</h3>${rows || '<p class="fc-muted">No posts.</p>'}</div>`;
-        }).join('');
-      }
-
-      // ---- print cover (overview) ----
-      function overview() {
-        const highlights = entries.filter((e) => e.kind === 'highlight').sort((a, b) => a.date.localeCompare(b.date));
-        return `<div class="doc" style="max-width:860px">
-          <h1 style="font-size:28px;text-transform:uppercase;margin:0">${esc(cal.title) || 'Content Calendar'}</h1>
-          <p class="fc-muted">${esc(cal.subtitle) || ''}</p>
-          <p class="fc-muted">${esc(clientName())}${cal.platform ? ' · ' + esc(cal.platform) : ''} · ${rangeLabel()}</p>
-          <div class="fc-grid fc-grid--3" style="margin:16px 0">
-            ${postTypes.map((p, i) => `<div class="pt-card"><span class="cal-post ${ptClass(i)}" style="display:inline-block">${WD[p.weekday]} · ${esc(p.label)}</span><div class="pt-desc" style="margin-top:8px">${esc(p.description)}</div></div>`).join('')}
-          </div>
-          ${highlights.length ? `<h3>Key Moments</h3><ul>${highlights.map((h) => `<li><b>${esc(h.title)}</b> — ${parseDate(h.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}${h.detail ? ' · ' + esc(h.detail) : ''}</li>`).join('')}</ul>` : ''}
-          ${notes.map((n) => `<div class="pt-card" style="margin-top:10px"><div class="pt-label">${esc(n.heading)}</div>${(n.rows || []).map((r) => `<div class="pt-desc"><b>${esc(r.label)}</b> ${esc(r.text)}</div>`).join('')}</div>`).join('')}
-          <div class="doc-total" style="margin-top:18px">${totalPosts()} posts total <span>${months().map((m) => `${fmtMonth(m).split(' ')[0].slice(0, 3)}: ${countMonth(m)}`).join(' · ')}</span></div>
-          ${cal.footer_note ? `<p class="fc-muted" style="margin-top:12px">${esc(cal.footer_note)}</p>` : ''}
-        </div>`;
-      }
-      function printInner() { return overview() + months().map((m, i) => monthGrid(m, i + 1)).join(''); }
-
       // ---- edit mode (builder forms) ----
       function editHTML() {
+        const cal = M.cal;
         return `
           <div class="fc-card">
             <div class="fc-row">
@@ -162,7 +86,7 @@
             <div class="fc-row">
               <label class="fc-field"><span>Start month</span><input type="month" id="f-start" value="${(cal.start_month || '').slice(0, 7)}" /></label>
               <label class="fc-field"><span># of months</span><input type="number" min="1" max="12" id="f-count" value="${esc(cal.month_count)}" /></label>
-              <label class="fc-field"><span>Computed posts</span><input value="${totalPosts()} posts" disabled /></label>
+              <label class="fc-field"><span>Computed posts</span><input value="${totalPosts(M)} posts" disabled /></label>
             </div>
             <label class="fc-field"><span>Footer note</span><input id="f-footer" value="${esc(cal.footer_note)}" /></label>
           </div>
@@ -174,19 +98,19 @@
 
       function renderPT() {
         const box = document.querySelector('#pt-list');
-        box.innerHTML = postTypes.map((p, i) => `
+        box.innerHTML = M.postTypes.map((p, i) => `
           <div class="fc-row" style="align-items:flex-end;margin-bottom:8px">
             <label class="fc-field" style="max-width:120px"><span>Weekday</span><select data-i="${i}" data-k="weekday">${WD.map((w, wi) => `<option value="${wi}" ${Number(p.weekday) === wi ? 'selected' : ''}>${w}</option>`).join('')}</select></label>
             <label class="fc-field"><span>Label</span><input data-i="${i}" data-k="label" value="${esc(p.label)}" /></label>
             <label class="fc-field"><span>Description</span><input data-i="${i}" data-k="description" value="${esc(p.description)}" /></label>
             <button class="fc-btn fc-btn--sm fc-btn--ghost fc-del" data-del-pt="${i}">✕</button>
           </div>`).join('') || '<p class="fc-muted">No post types yet.</p>';
-        box.querySelectorAll('input,select').forEach((el) => el.addEventListener('input', () => { postTypes[el.dataset.i][el.dataset.k] = el.value; }));
-        box.querySelectorAll('[data-del-pt]').forEach((b) => b.addEventListener('click', () => { postTypes.splice(Number(b.dataset.delPt), 1); renderPT(); }));
+        box.querySelectorAll('input,select').forEach((el) => el.addEventListener('input', () => { M.postTypes[el.dataset.i][el.dataset.k] = el.value; }));
+        box.querySelectorAll('[data-del-pt]').forEach((b) => b.addEventListener('click', () => { M.postTypes.splice(Number(b.dataset.delPt), 1); dirty = true; renderPT(); }));
       }
       function renderEntries() {
         const box = document.querySelector('#entry-list');
-        box.innerHTML = entries.map((e, i) => `
+        box.innerHTML = M.entries.map((e, i) => `
           <div class="fc-row" style="align-items:flex-end;margin-bottom:8px">
             <label class="fc-field" style="max-width:150px"><span>Date</span><input type="date" data-i="${i}" data-k="date" value="${esc(e.date)}" /></label>
             <label class="fc-field" style="max-width:130px"><span>Kind</span><select data-i="${i}" data-k="kind">${['highlight', 'task', 'override'].map((k) => `<option ${e.kind === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
@@ -194,50 +118,56 @@
             <label class="fc-field"><span>Detail</span><input data-i="${i}" data-k="detail" value="${esc(e.detail)}" /></label>
             <button class="fc-btn fc-btn--sm fc-btn--ghost fc-del" data-del-e="${i}">✕</button>
           </div>`).join('') || '<p class="fc-muted">No entries yet.</p>';
-        box.querySelectorAll('input,select').forEach((el) => el.addEventListener('input', () => { entries[el.dataset.i][el.dataset.k] = el.value; }));
-        box.querySelectorAll('[data-del-e]').forEach((b) => b.addEventListener('click', () => { entries.splice(Number(b.dataset.delE), 1); renderEntries(); }));
+        box.querySelectorAll('input,select').forEach((el) => el.addEventListener('input', () => { M.entries[el.dataset.i][el.dataset.k] = el.value; }));
+        box.querySelectorAll('[data-del-e]').forEach((b) => b.addEventListener('click', () => {
+          const [gone] = M.entries.splice(Number(b.dataset.delE), 1);
+          if (gone && gone.id) removedEntryIds.add(gone.id);
+          dirty = true; renderEntries();
+        }));
       }
       function renderFocus() {
         const box = document.querySelector('#focus-list');
-        box.innerHTML = months().map((m) => {
+        box.innerHTML = monthsOf(M.cal).map((m) => {
           const key = toISO(m);
-          const row = monthFocus.find((f) => (f.month || '').slice(0, 7) === key.slice(0, 7));
+          const row = focusFor(M, m);
           const text = row ? (row.bullets || []).join('\n') : '';
           return `<label class="fc-field"><span>${fmtMonth(m)}</span><textarea data-month="${key}" placeholder="One bullet per line">${esc(text)}</textarea></label>`;
         }).join('');
         box.querySelectorAll('textarea').forEach((ta) => ta.addEventListener('input', () => {
           const key = ta.dataset.month;
           const bullets = ta.value.split('\n').map((s) => s.trim()).filter(Boolean);
-          let row = monthFocus.find((f) => (f.month || '').slice(0, 7) === key.slice(0, 7));
-          if (!row) { row = { month: key, bullets: [] }; monthFocus.push(row); }
-          row.month = key; row.bullets = bullets;
+          let row = focusFor(M, parseDate(key));
+          if (!row) { row = { month: key, bullets: [] }; M.monthFocus.push(row); }
+          row.bullets = bullets;
         }));
       }
       function renderNotes() {
         const box = document.querySelector('#notes-list');
-        box.innerHTML = notes.map((n, i) => `
+        box.innerHTML = M.notes.map((n, i) => `
           <div class="fc-card" style="margin-bottom:10px;background:var(--fc-line-2)">
             <div class="fc-row"><label class="fc-field"><span>Heading</span><input data-i="${i}" data-k="heading" value="${esc(n.heading)}" /></label>
             <button class="fc-btn fc-btn--sm fc-btn--ghost fc-del" data-del-note="${i}">Remove box</button></div>
             <label class="fc-field"><span>Rows (one per line, "Label: text")</span><textarea data-i="${i}" data-k="rows">${esc((n.rows || []).map((r) => `${r.label}: ${r.text}`).join('\n'))}</textarea></label>
           </div>`).join('') || '<p class="fc-muted">No note boxes.</p>';
-        box.querySelectorAll('[data-k="heading"]').forEach((el) => el.addEventListener('input', () => { notes[el.dataset.i].heading = el.value; }));
+        box.querySelectorAll('[data-k="heading"]').forEach((el) => el.addEventListener('input', () => { M.notes[el.dataset.i].heading = el.value; }));
         box.querySelectorAll('[data-k="rows"]').forEach((el) => el.addEventListener('input', () => {
-          notes[el.dataset.i].rows = el.value.split('\n').map((s) => s.trim()).filter(Boolean).map((line) => { const ix = line.indexOf(':'); return ix >= 0 ? { label: line.slice(0, ix).trim(), text: line.slice(ix + 1).trim() } : { label: '', text: line }; });
+          M.notes[el.dataset.i].rows = el.value.split('\n').map((s) => s.trim()).filter(Boolean).map((line) => { const ix = line.indexOf(':'); return ix >= 0 ? { label: line.slice(0, ix).trim(), text: line.slice(ix + 1).trim() } : { label: '', text: line }; });
         }));
+        box.querySelectorAll('[data-del-note]').forEach((b) => b.addEventListener('click', () => { M.notes.splice(Number(b.dataset.delNote), 1); dirty = true; renderNotes(); }));
       }
       function wireEdit() {
         renderPT(); renderEntries(); renderFocus(); renderNotes();
-        document.querySelector('#f-client').addEventListener('change', (e) => { cal.client_id = e.target.value; });
+        document.querySelector('#f-client').addEventListener('change', (e) => { M.cal.client_id = e.target.value; });
         ['#f-start', '#f-count'].forEach((s) => document.querySelector(s).addEventListener('change', () => { collect(); paintView(); }));
-        document.querySelector('#add-pt').addEventListener('click', () => { collect(); postTypes.push({ weekday: 1, label: '', description: '' }); paintView(); });
-        document.querySelector('#add-entry').addEventListener('click', () => { collect(); entries.push({ date: '', kind: 'highlight', title: '', detail: '' }); paintView(); });
-        document.querySelector('#add-note').addEventListener('click', () => { collect(); notes.push({ heading: '', rows: [] }); paintView(); });
+        document.querySelector('#add-pt').addEventListener('click', () => { collect(); dirty = true; M.postTypes.push({ weekday: 1, label: '', description: '' }); paintView(); });
+        document.querySelector('#add-entry').addEventListener('click', () => { collect(); dirty = true; M.entries.push({ date: '', kind: 'highlight', title: '', detail: '' }); paintView(); });
+        document.querySelector('#add-note').addEventListener('click', () => { collect(); dirty = true; M.notes.push({ heading: '', rows: [] }); paintView(); });
       }
 
       function collect() {
         const g = (id) => document.getElementById(id);
         if (!g('f-client')) return; // not in edit view — model already current
+        const cal = M.cal;
         cal.client_id = g('f-client').value;
         cal.title = g('f-title').value || null;
         cal.platform = g('f-platform').value || null;
@@ -247,19 +177,37 @@
         cal.footer_note = g('f-footer').value || null;
       }
 
+      // ---- ideas: saved one at a time, straight to the table ----
+      const notFound = (error) => (error && error.code === 'PGRST116' ? { message: 'not_found', code: 'P0002' } : error);
+      const adminApi = {
+        async saveIdea(i) {
+          const row = { month: i.month, text: i.text, done: !!i.done, sort_order: i.sort_order ?? 0, updated_by: ROB };
+          const q = i.id
+            ? table('calendar_ideas').update(row).eq('id', i.id).eq('calendar_id', cid)
+            : table('calendar_ideas').insert({ ...row, calendar_id: cid });
+          const { data, error } = await q.select().single();
+          if (error) throw notFound(error);
+          return data;
+        },
+        async deleteIdea(id) {
+          const { error } = await table('calendar_ideas').delete().eq('id', id).eq('calendar_id', cid);
+          if (error) throw error;
+        },
+      };
+
       // ---- shell + view switching ----
       function shell() {
         main.innerHTML = `
           <div class="fc-screen">
             <div class="fc-page-head fc-no-print" style="flex-wrap:wrap;gap:10px">
-              <a class="fc-crumb" href="${cal.client_id ? `client.html?id=${cal.client_id}` : 'clients.html'}">&larr; Back</a>
+              <a class="fc-crumb" href="${M.cal.client_id ? `client.html?id=${M.cal.client_id}` : 'clients.html'}">&larr; Back</a>
               <div class="seg" id="viewseg">
                 <button data-view="calendar">Calendar</button>
                 <button data-view="list">List</button>
                 <button data-view="edit">Edit</button>
               </div>
               <div class="fc-spacer"></div>
-              ${cid ? '<button class="fc-btn" id="dup-btn">Duplicate…</button>' : ''}
+              ${cid ? '<button class="fc-btn" id="share-btn">Share…</button><button class="fc-btn" id="dup-btn">Duplicate…</button>' : ''}
               <button class="fc-btn" id="print-btn">Print / Save PDF</button>
               <button class="fc-btn fc-btn--primary" id="save-btn">Save</button>
             </div>
@@ -267,51 +215,188 @@
           </div>
           <div id="printblock" class="fc-print"></div>
           <dialog id="dlg" class="fc-dialog"></dialog>`;
-        document.querySelectorAll('#viewseg button').forEach((b) => b.addEventListener('click', () => { if (view === 'edit') collect(); view = b.dataset.view; paintView(); }));
+        const viewEl = document.getElementById('view');
+        // Any typing in the Edit view counts as an unsaved change.
+        ['input', 'change'].forEach((ev) => viewEl.addEventListener(ev, () => { if (view === 'edit') dirty = true; }));
+        document.querySelectorAll('#viewseg button').forEach((b) => b.addEventListener('click', async () => {
+          if (view === 'edit') collect();
+          const next = b.dataset.view;
+          // Entering Edit: start from the latest data, unless there are unsaved edits.
+          if (next === 'edit' && view !== 'edit' && cid && !dirty) {
+            try { await loadLive(); } catch (err) { toast(err.message, 'err'); }
+          }
+          view = next; paintView();
+        }));
         document.querySelector('#save-btn').addEventListener('click', save);
         document.querySelector('#print-btn').addEventListener('click', () => { collect(); refreshPrint(); window.print(); });
         const dup = document.querySelector('#dup-btn');
         if (dup) dup.addEventListener('click', openDuplicate);
+        const share = document.querySelector('#share-btn');
+        if (share) share.addEventListener('click', openShare);
+        attachBoard(viewEl, {
+          model: M,
+          api: adminApi,
+          can: { ideas: !!cid },
+          dialog: document.getElementById('dlg'),
+          rerender: () => { if (view === 'calendar') paintView(); },
+          onStale: refresh,
+        });
         paintView();
       }
-      function refreshPrint() { document.getElementById('printblock').innerHTML = printInner(); }
+      function refreshPrint() { document.getElementById('printblock').innerHTML = printHTML(M); }
       function paintView() {
         document.querySelectorAll('#viewseg button').forEach((b) => b.classList.toggle('is-on', b.dataset.view === view));
         const v = document.getElementById('view');
         if (view === 'edit') { v.innerHTML = editHTML(); wireEdit(); }
-        else if (view === 'list') { v.innerHTML = `<div class="cal-list">${renderList()}</div>`; }
+        else if (view === 'list') { v.innerHTML = `<div class="cal-list">${listHTML(M)}</div>`; }
         else {
-          if (!postTypes.length && !entries.length) v.innerHTML = '<div class="fc-empty">Nothing to show yet — switch to <b>Edit</b> to set up the rhythm and entries.</div>';
-          else v.innerHTML = `<div class="cal-board">${months().map((m, i) => monthGrid(m, i + 1)).join('')}</div>`;
+          if (!M.postTypes.length && !M.entries.length && !M.ideas.length) v.innerHTML = '<div class="fc-empty">Nothing to show yet — switch to <b>Edit</b> to set up the rhythm and entries.</div>';
+          else v.innerHTML = `<div class="cal-board">${boardHTML(M, { by: true, ideas: !!cid })}</div>`;
         }
         refreshPrint();
       }
 
+      // Re-fetch what clients can change, without ever overwriting unsaved edits.
+      async function refresh() {
+        if (!cid || dirty) return;
+        const d = document.getElementById('dlg'); if (d && d.open) return;
+        try { await loadLive(); paintView(); } catch (err) { /* next tab focus retries */ }
+      }
+      if (window.__fcCalVis) document.removeEventListener('visibilitychange', window.__fcCalVis);
+      window.__fcCalVis = () => { if (document.visibilityState === 'visible') refresh(); };
+      document.addEventListener('visibilitychange', window.__fcCalVis);
+
       async function save() {
         collect();
+        const cal = M.cal;
         if (!cal.client_id) { toast('Pick a client', 'err'); return; }
-        const payload = { client_id: cal.client_id, title: cal.title, platform: cal.platform, subtitle: cal.subtitle, start_month: cal.start_month, month_count: cal.month_count, footer_note: cal.footer_note };
-        let savedId = cid;
-        if (cid) { const { error } = await table('calendars').update(payload).eq('id', cid); if (error) { toast(error.message, 'err'); return; } }
-        else { const { data, error } = await table('calendars').insert(payload).select('id').single(); if (error) { toast(error.message, 'err'); return; } savedId = data.id; }
-        await Promise.all([
-          table('calendar_post_types').delete().eq('calendar_id', savedId),
-          table('calendar_entries').delete().eq('calendar_id', savedId),
-          table('calendar_month_focus').delete().eq('calendar_id', savedId),
-          table('calendar_notes').delete().eq('calendar_id', savedId),
-        ]);
-        if (postTypes.length) await table('calendar_post_types').insert(postTypes.map((p, i) => ({ calendar_id: savedId, weekday: Number(p.weekday), label: p.label || null, description: p.description || null, sort_order: i })));
-        const ve = entries.filter((e) => e.date);
-        if (ve.length) await table('calendar_entries').insert(ve.map((e) => ({ calendar_id: savedId, date: e.date, title: e.title || null, detail: e.detail || null, kind: e.kind })));
-        const vf = monthFocus.filter((f) => f.month && (f.bullets || []).length);
-        if (vf.length) await table('calendar_month_focus').insert(vf.map((f) => ({ calendar_id: savedId, month: f.month, bullets: f.bullets })));
-        if (notes.length) await table('calendar_notes').insert(notes.map((n, i) => ({ calendar_id: savedId, heading: n.heading || null, rows: n.rows || [], sort_order: i })));
-        if (!cid) { location.href = `calendar.html?id=${savedId}`; return; }
-        toast('Calendar saved');
+        const btn = document.querySelector('#save-btn');
+        btn.disabled = true; btn.textContent = 'Saving…';
+        try {
+          const payload = { client_id: cal.client_id, title: cal.title, platform: cal.platform, subtitle: cal.subtitle, start_month: cal.start_month, month_count: cal.month_count, footer_note: cal.footer_note };
+          let savedId = cid, r;
+          if (cid) { r = await table('calendars').update(payload).eq('id', cid); if (r.error) throw r.error; }
+          else { r = await table('calendars').insert(payload).select('id').single(); if (r.error) throw r.error; savedId = r.data.id; }
+
+          // Rhythm + overview notes are Rob-only, so they're replaced wholesale (as before).
+          r = await table('calendar_post_types').delete().eq('calendar_id', savedId); if (r.error) throw r.error;
+          if (M.postTypes.length) { r = await table('calendar_post_types').insert(M.postTypes.map((p, i) => ({ calendar_id: savedId, weekday: Number(p.weekday), label: p.label || null, description: p.description || null, sort_order: i }))); if (r.error) throw r.error; }
+          r = await table('calendar_notes').delete().eq('calendar_id', savedId); if (r.error) throw r.error;
+          if (M.notes.length) { r = await table('calendar_notes').insert(M.notes.map((n, i) => ({ calendar_id: savedId, heading: n.heading || null, rows: n.rows || [], sort_order: i }))); if (r.error) throw r.error; }
+
+          // Entries + focus can also be edited by the client through a share link,
+          // so only touch rows Rob changed in this session. Never delete-and-reinsert.
+          const delIds = [...removedEntryIds, ...M.entries.filter((e) => e.id && !e.date).map((e) => e.id)];
+          if (delIds.length) { r = await table('calendar_entries').delete().in('id', delIds).eq('calendar_id', savedId); if (r.error) throw r.error; }
+          for (const e of M.entries.filter((x) => x.id && x.date && origE.get(x.id) !== sigE(x))) {
+            r = await table('calendar_entries').update({ date: e.date, kind: e.kind, title: e.title || null, detail: e.detail || null, updated_by: ROB }).eq('id', e.id).eq('calendar_id', savedId);
+            if (r.error) throw r.error;
+          }
+          const newE = M.entries.filter((e) => !e.id && e.date);
+          if (newE.length) { r = await table('calendar_entries').insert(newE.map((e) => ({ calendar_id: savedId, date: e.date, kind: e.kind, title: e.title || null, detail: e.detail || null, updated_by: ROB }))); if (r.error) throw r.error; }
+
+          for (const f of M.monthFocus) {
+            const bullets = f.bullets || [];
+            if (f.id) {
+              if (origF.get(f.id) === sigF(f)) continue;   // unchanged
+              r = bullets.length
+                ? await table('calendar_month_focus').update({ bullets, updated_by: ROB }).eq('id', f.id).eq('calendar_id', savedId)
+                : await table('calendar_month_focus').delete().eq('id', f.id).eq('calendar_id', savedId);
+              if (r.error) throw r.error;
+            } else if (f.month && bullets.length) {
+              r = await table('calendar_month_focus').insert({ calendar_id: savedId, month: f.month, bullets, updated_by: ROB });
+              if (r.error) throw r.error;
+            }
+          }
+
+          if (!cid) { location.href = `calendar.html?id=${savedId}`; return; }
+          await loadLive();   // new ids + anything the client changed meanwhile
+          paintView();
+          toast('Calendar saved');
+        } catch (err) {
+          toast(err.message || 'Save failed', 'err');
+        } finally {
+          if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Save'; }
+        }
+      }
+
+      // ---- Share link (one active link per calendar) ----
+      async function openShare() {
+        const dlg = document.querySelector('#dlg');
+        const urlFor = (t) => `${location.origin}/plan/#k=${t}`;
+        const when = (ts) => (ts ? new Date(ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+        const revoke = async (id) => { const { error } = await table('calendar_shares').update({ revoked_at: new Date().toISOString() }).eq('id', id); if (error) throw error; };
+        const create = async () => { const { data, error } = await table('calendar_shares').insert({ calendar_id: cid }).select().single(); if (error) throw error; return data; };
+        const wire = () => dlg.querySelectorAll('[data-x]').forEach((b) => b.addEventListener('click', () => dlg.close()));
+
+        function confirmStep(share, title, body, label, run) {
+          dlg.innerHTML = `<div class="fc-dialog-body">
+            <h2 style="margin:0 0 8px">${title}</h2>
+            <p style="margin:0 0 14px">${body}</p>
+            <div class="fc-row"><button type="button" class="fc-btn fc-btn--ghost" id="sh-back">Cancel</button><button type="button" class="fc-btn fc-btn--danger" id="sh-yes">${label}</button></div>
+          </div>`;
+          dlg.querySelector('#sh-back').addEventListener('click', () => paint(share));
+          const yes = dlg.querySelector('#sh-yes');
+          yes.addEventListener('click', async () => {
+            yes.disabled = true; yes.textContent = 'Working…';
+            try { await run(); } catch (err) { toast(err.message, 'err'); yes.disabled = false; yes.textContent = label; }
+          });
+        }
+
+        function paint(share) {
+          if (!share) {
+            dlg.innerHTML = `<div class="fc-dialog-body">
+              <button type="button" class="fc-dialog-x" data-x aria-label="Close">&times;</button>
+              <h2 style="margin:0 0 8px">Share this calendar</h2>
+              <p style="margin:0 0 6px">Anyone with the link can view and edit this one calendar: day entries, each month's focus, and ideas. Nothing else in the app is reachable from it.</p>
+              <p class="fc-muted" style="margin:0 0 14px">They can't change the rhythm or the calendar settings. You can reset or turn off the link any time.</p>
+              <div class="fc-row"><button type="button" class="fc-btn fc-btn--ghost" data-x>Cancel</button><button type="button" class="fc-btn fc-btn--primary" id="sh-create">Create share link</button></div>
+            </div>`;
+            wire();
+            const btn = dlg.querySelector('#sh-create');
+            btn.addEventListener('click', async () => {
+              btn.disabled = true; btn.textContent = 'Creating…';
+              try { paint(await create()); toast('Share link created'); }
+              catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Create share link'; }
+            });
+            return;
+          }
+          const url = urlFor(share.token);
+          dlg.innerHTML = `<div class="fc-dialog-body">
+            <button type="button" class="fc-dialog-x" data-x aria-label="Close">&times;</button>
+            <h2 style="margin:0 0 12px">Share this calendar</h2>
+            <label class="fc-field"><span>Share link</span><input id="sh-url" readonly value="${esc(url)}" /></label>
+            <div class="fc-row" style="margin-bottom:12px"><button type="button" class="fc-btn fc-btn--primary" id="sh-copy">Copy link</button></div>
+            <p class="fc-muted" style="margin:0 0 14px">Last viewed: ${share.last_viewed_at ? esc(when(share.last_viewed_at)) : 'not opened yet'} · Created ${esc(when(share.created_at))}</p>
+            <div class="fc-row"><button type="button" class="fc-btn fc-btn--ghost" id="sh-reset">Reset link</button><button type="button" class="fc-btn fc-btn--danger" id="sh-off">Turn off sharing</button></div>
+          </div>`;
+          wire();
+          const input = dlg.querySelector('#sh-url');
+          input.addEventListener('focus', () => input.select());
+          dlg.querySelector('#sh-copy').addEventListener('click', async () => {
+            try { await navigator.clipboard.writeText(url); toast('Link copied'); }
+            catch (err) { input.focus(); input.select(); toast('Press Cmd+C to copy'); }
+          });
+          dlg.querySelector('#sh-reset').addEventListener('click', () => confirmStep(share,
+            'Reset the link?', 'The current link stops working right away. You get a new one to send.', 'Reset link',
+            async () => { await revoke(share.id); const next = await create(); paint(next); toast('New link created. The old one no longer works.'); }));
+          dlg.querySelector('#sh-off').addEventListener('click', () => confirmStep(share,
+            'Turn off sharing?', 'The link stops working right away. You can create a new one later.', 'Turn off sharing',
+            async () => { await revoke(share.id); paint(null); toast('Sharing turned off'); }));
+        }
+
+        dlg.innerHTML = '<div class="fc-dialog-body"><p class="fc-muted" style="margin:0">Loading…</p></div>';
+        if (!dlg.open) dlg.showModal();
+        try {
+          const { data, error } = await table('calendar_shares').select('*').eq('calendar_id', cid).is('revoked_at', null).maybeSingle();
+          if (error) throw error;
+          paint(data);
+        } catch (err) { dlg.close(); toast(err.message, 'err'); }
       }
 
       function openDuplicate() {
         const dlg = document.querySelector('#dlg');
+        const cal = M.cal;
         dlg.innerHTML = `<form class="fc-dialog-body" id="dform">
           <h2 style="margin-top:0">Duplicate calendar</h2>
           <label class="fc-field"><span>Copy to client</span><select name="client">${clients.map((c) => `<option value="${c.id}" ${c.id === cal.client_id ? 'selected' : ''}>${esc(c.business_name || c.name)}</option>`).join('')}</select></label>
@@ -325,15 +410,18 @@
           const f = new FormData(e.target); const shift = Number(f.get('shift')) || 0; const targetClient = f.get('client');
           const shiftISO = (iso) => { const d = parseDate(iso); return toISO(new Date(d.getFullYear(), d.getMonth() + shift, d.getDate())); };
           const start = parseDate(cal.start_month);
-          const { data: nc, error } = await table('calendars').insert({ client_id: targetClient, title: cal.title, platform: cal.platform, subtitle: cal.subtitle, start_month: toISO(new Date(start.getFullYear(), start.getMonth() + shift, 1)), month_count: cal.month_count, footer_note: cal.footer_note }).select('id').single();
-          if (error) { toast(error.message, 'err'); return; }
-          if (postTypes.length) await table('calendar_post_types').insert(postTypes.map((p, i) => ({ calendar_id: nc.id, weekday: Number(p.weekday), label: p.label || null, description: p.description || null, sort_order: i })));
-          const ve = entries.filter((e2) => e2.date);
-          if (ve.length) await table('calendar_entries').insert(ve.map((e2) => ({ calendar_id: nc.id, date: shiftISO(e2.date), title: e2.title || null, detail: e2.detail || null, kind: e2.kind })));
-          const vf = monthFocus.filter((x) => x.month && (x.bullets || []).length);
-          if (vf.length) await table('calendar_month_focus').insert(vf.map((x) => ({ calendar_id: nc.id, month: shiftISO(x.month), bullets: x.bullets })));
-          if (notes.length) await table('calendar_notes').insert(notes.map((n, i) => ({ calendar_id: nc.id, heading: n.heading || null, rows: n.rows || [], sort_order: i })));
-          location.href = `calendar.html?id=${nc.id}`;
+          try {
+            const { data: nc, error } = await table('calendars').insert({ client_id: targetClient, title: cal.title, platform: cal.platform, subtitle: cal.subtitle, start_month: toISO(new Date(start.getFullYear(), start.getMonth() + shift, 1)), month_count: cal.month_count, footer_note: cal.footer_note }).select('id').single();
+            if (error) throw error;
+            const ins = async (t, rows) => { if (!rows.length) return; const { error: er } = await table(t).insert(rows); if (er) throw er; };
+            await ins('calendar_post_types', M.postTypes.map((p, i) => ({ calendar_id: nc.id, weekday: Number(p.weekday), label: p.label || null, description: p.description || null, sort_order: i })));
+            await ins('calendar_entries', M.entries.filter((e2) => e2.date).map((e2) => ({ calendar_id: nc.id, date: shiftISO(e2.date), title: e2.title || null, detail: e2.detail || null, kind: e2.kind, updated_by: e2.updated_by || null })));
+            await ins('calendar_month_focus', M.monthFocus.filter((x) => x.month && (x.bullets || []).length).map((x) => ({ calendar_id: nc.id, month: shiftISO(x.month), bullets: x.bullets, updated_by: x.updated_by || null })));
+            await ins('calendar_notes', M.notes.map((n, i) => ({ calendar_id: nc.id, heading: n.heading || null, rows: n.rows || [], sort_order: i })));
+            // Ideas come along (months shifted like entries). The share link does not.
+            await ins('calendar_ideas', M.ideas.map((x) => ({ calendar_id: nc.id, month: shiftISO(x.month), text: x.text, done: !!x.done, sort_order: x.sort_order || 0, updated_by: x.updated_by || null })));
+            location.href = `calendar.html?id=${nc.id}`;
+          } catch (err) { toast(err.message || 'Duplicate failed', 'err'); }
         });
       }
 
