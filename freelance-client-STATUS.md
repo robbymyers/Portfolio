@@ -186,6 +186,16 @@ a stand-in for the six functions (desktop + phone, light + dark).
 
 **Rob's setup for TRU:** run `08_tru_seed.sql` (gitignored), then on the TRU
 calendar click **Share… → Create share link**, and open the link in a private
-window to check. Confirm the two spellings flagged at the top of the seed file
-with Lanie. (The seed and the share spec hold the client's own ideas, so they
-stay out of the repo.)
+window to check. Seed run 2026-12-02 (29 ideas); spellings confirmed. (The
+seed and the share spec hold the client's own ideas, so they stay out of the
+repo.)
+
+**Fixed 2026-12-02: requests hung after switching tabs.** Supabase fires
+`SIGNED_IN` on every return to the tab and waits for auth listeners while
+holding its auth lock. `app.js` repainted from inside that listener, which asked
+Supabase for the session and deadlocked the lock, so every later request on the
+page hung (seen as Share stuck on "Loading…"; likely also behind earlier
+"Save does nothing after a while" reports). The listener now returns at once,
+defers its work, and only repaints when the signed-in user changes, so a tab
+return also no longer re-renders the page over unsaved edits. Reproduced with
+the pinned supabase-js in a browser (old pattern hangs, fixed pattern answers).

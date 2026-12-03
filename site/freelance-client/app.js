@@ -88,6 +88,7 @@ async function ownerStatus() {
 export async function mountApp({ active, render }) {
   const root = document.getElementById('app') || document.body;
   let painting = false;
+  let shownUser;   // user id the page is rendered for (null = login screen)
 
   function fatal(err) {
     console.error(err);
@@ -116,6 +117,7 @@ export async function mountApp({ active, render }) {
 
   async function paintInner() {
     const session = await getSession();
+    shownUser = session ? session.user.id : null;
     if (!session) { root.innerHTML = loginHTML(); wireLogin(); return; }
 
     const status = await ownerStatus();
@@ -175,7 +177,17 @@ export async function mountApp({ active, render }) {
   }
 
   // Re-paint on sign-in / sign-out.
-  onAuthChange(() => paint());
+  // Re-paint only when who's signed in actually changes (sign in / sign out).
+  // Supabase fires SIGNED_IN again every time you come back to the tab, and it
+  // waits for this callback while holding its auth lock. So:
+  //  - never call Supabase from inside it (that deadlocked every later request:
+  //    the "Share stays on Loading…" / "Save does nothing after switching tabs" bug)
+  //  - don't re-render on a mere tab return (that would throw away unsaved edits)
+  onAuthChange((session) => {
+    const uid = session ? session.user.id : null;
+    if (uid === shownUser) return;
+    setTimeout(() => { if (uid !== shownUser) paint(); }, 0);   // re-check: the first paint may have caught up
+  });
   await paint();
 }
 
